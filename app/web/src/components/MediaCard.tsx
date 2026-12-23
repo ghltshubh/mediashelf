@@ -5,10 +5,22 @@ import { serviceMarksNode } from "./serviceMarks";
 
 /** Poster card with the lit-shelf ownership treatment (Part 2 §4.2).
     `fluid` stretches to the grid cell (browse page) instead of rail width. */
-export function MediaCard({ item, fluid = false }: { item: ShelfItem; fluid?: boolean }) {
+export function MediaCard({ item, fluid = false, sort }: {
+  item: ShelfItem;
+  fluid?: boolean;
+  sort?: string;
+}) {
   // Where it actually streams — owned logo(s) + "+N", or 2–3 options if not owned.
   // Wins over list_source everywhere (a watchlist card shows where to watch).
   const serviceMarks = serviceMarksNode(item.badges, item.owned);
+  // Sorted by an external score → show that score, or the order looks wrong.
+  const { imdb, rt, metacritic } = item.ratings ?? {};
+  const score =
+    sort === "combined" ? item.combined && `${Math.round(item.combined.score)} · ${item.combined.sources}`
+    : sort === "imdb" ? imdb && `IMDb ${imdb.toFixed(1)}`
+    : sort === "rt" ? rt && `RT ${rt}`
+    : sort === "metacritic" ? metacritic && `MC ${metacritic}`
+    : item.rating ? `★ ${item.rating.toFixed(1)}` : null;
   return (
     <Link
       to={`/title/${item.id}`}
@@ -35,9 +47,9 @@ export function MediaCard({ item, fluid = false }: { item: ShelfItem; fluid?: bo
         )}
         {/* Rating sits inside the poster, bottom-left, on a translucent chip —
             it stays over the image and never reaches the title row below. */}
-        {item.rating ? (
+        {score ? (
           <span className="absolute bottom-1.5 left-1.5 rounded-full bg-bg0/35 px-1.5 py-0.5 font-mono text-[0.7rem] text-ink/90 backdrop-blur-[1px]">
-            ★ {item.rating.toFixed(1)}
+            {score}
           </span>
         ) : null}
       </div>

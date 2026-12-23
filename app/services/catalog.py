@@ -10,8 +10,9 @@ import json
 import logging
 import re
 import urllib.parse
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, select
@@ -449,6 +450,7 @@ def serialize_item(item: MediaItem, subscribed_ids: set[int], country: str) -> d
         "poster": poster_url(item.poster_path),
         "backdrop": poster_url(item.backdrop_path, "w780"),
         "rating": item.rating,
+        "ratings": item.extra.get("ratings") or {},
         "genres": item.genres,
         "owned": owned,
         "unlock_service": unlock["service_name"] if unlock else None,
@@ -756,6 +758,75 @@ def _sort_clause(sort: str) -> list:
     return [MediaItem.popularity.desc()]
 
 
+SCORE_SORTS = ("tmdb", "imdb", "rt", "metacritic", "combined")
+
+# External sources; a title needs one of them to get a combined score, since a
+# TMDB average alone says nothing about how many people voted.
+_EXTERNAL = ("imdb", "rt", "metacritic")
+_FULL_TRUST_VOTES = 5000  # below this many IMDb votes the score leans to 50
+
+
+def _trust(item: dict) -> float:
+    votes = str((item.get("ratings") or {}).get("imdb_votes") or "").replace(",", "")
+    if not votes.isdigit():
+        return 0.5
+    return min(1.0, int(votes) / _FULL_TRUST_VOTES)
+
+
+def _add_combined(items: list[dict]) -> None:
+    """Set item["combined"] = {score 0-100, sources}. Each source is turned into
+    a percentile first, because a 90 on Rotten Tomatoes and a 9.0 on IMDb are
+    nowhere near equally rare. All sources rank against the same titles: the
+    ones carrying at least one external rating."""
+    rated = [i for i in items if any(_score(i, s) > 0 for s in _EXTERNAL)]
+    sources = (*_EXTERNAL, "tmdb")
+    population = {s: sorted(v for i in rated if (v := _score(i, s)) > 0)
+                  for s in sources}
+    for item in rated:
+        ranks = []
+        for s in sources:
+            value = _score(item, s)
+            if value > 0:
+                values = population[s]
+                mid = bisect_left(values, value) + bisect_right(values, value)
+                ranks.append(50 * mid / len(values))
+        mean = sum(ranks) / len(ranks)
+        item["combined"] = {"score": round(50 + (mean - 50) * _trust(item), 1),
+                            "sources": len(ranks)}
+
+
+def _score(item: dict, sort: str) -> float:
+    """The score a card is sorted by; -1 when unknown, so it lands last."""
+    if sort == "tmdb":
+        raw = item.get("rating")
+    elif sort == "combined":
+        raw = (item.get("combined") or {}).get("score")
+    else:
+        raw = (item.get("ratings") or {}).get(sort)
+    try:
+        value = float(str(raw).rstrip("%"))
+    except ValueError:
+        return -1.0
+    return value if value > 0 else -1.0
+
+
+def _sort_by_score(items: list[dict], sort: str) -> list[dict]:
+    """Highest first; stable, so ties and unscored titles stay popularity-ordered."""
+    if sort not in SCORE_SORTS:
+        return items
+    if sort == "combined":
+        _add_combined(items)
+    return sorted(items, key=lambda i: -_score(i, sort))
+
+
+def _sort_watchlist(rails: list[dict], ordered: list[dict]) -> None:
+    """Make "Want to watch" follow the chosen sort, like every other rail."""
+    position = {s["id"]: n for n, s in enumerate(ordered)}
+    for rail in rails:
+        if rail["key"] == "watchlist":
+            rail["items"].sort(key=lambda i: position.get(i["id"], len(position)))
+
+
 def build_shelf(db: Session, country: str, view: str = "categories",
                 flt: str = "all", media_type: str | None = None,
                 all_countries: list[str] | None = None,
@@ -767,7 +838,7 @@ def build_shelf(db: Session, country: str, view: str = "categories",
         .order_by(*_sort_clause(sort))
     ).all()
     subs = subscribed_service_ids(db)
-    serialized = _serialize_pool(items, subs, country, all_countries)
+    serialized = _sort_by_score(_serialize_pool(items, subs, country, all_countries), sort)
     # Media-type tabs (Movies/Shows) scope everything below; "All" leaves it unified.
     if media_type in ("movie", "tv"):
         serialized = [s for s in serialized if s["media_type"] == media_type]
@@ -798,6 +869,8 @@ def build_shelf(db: Session, country: str, view: str = "categories",
                       + _trending_rail(db, all_by_id))
     else:
         list_rails = []
+    if media_type in ("movie", "tv") or sort != "popularity":
+        _sort_watchlist(list_rails, serialized)
 
     if view == "services":
         # Rails are built from everything; the filter then selects RAILS —
@@ -866,7 +939,7 @@ def build_rail(db: Session, country: str, rail_key: str, flt: str = "all",
         .order_by(*_sort_clause(sort))
     ).all()
     subs = subscribed_service_ids(db)
-    serialized = _serialize_pool(items, subs, country, all_countries)
+    serialized = _sort_by_score(_serialize_pool(items, subs, country, all_countries), sort)
     if media_type in ("movie", "tv"):
         serialized = [s for s in serialized if s["media_type"] == media_type]
     if genre:  # keep "see all" consistent with the shelf's genre filter
@@ -896,6 +969,8 @@ def build_rail(db: Session, country: str, rail_key: str, flt: str = "all",
         lookup = serialized if (rail_key == "popular" and flt == "elsewhere") else pool
         rail = next((r for r in _imported_list_rails(db, {s["id"]: s for s in lookup})
                      if r["key"] == rail_key), None)
+        if rail is not None:
+            _sort_watchlist([rail], serialized)
         return rail  # None → 404 in the endpoint
     if rail_key == "movies":
         return {"key": rail_key, "label": "Movies",
@@ -959,15 +1034,18 @@ async def ensure_trailer(db: Session, item_id: int, api_key: str | None) -> None
     db.commit()
 
 
+RATINGS_MAX_AGE = timedelta(days=30)
+
+
 async def ensure_ratings(db: Session, item_id: int, tmdb_key: str | None,
-                         omdb_key: str | None) -> None:
+                         omdb_key: str | None, refresh: bool = False) -> bool:
     """Lazily enrich a title with IMDb/RT/Metacritic on first view, via OMDb
     (optional). No-op without an OMDb key — TMDB's own score always shows."""
     item = db.get(MediaItem, item_id)
     if item is None or not omdb_key or item.tmdb_id is None:
-        return
-    if item.extra.get("ratings_checked"):
-        return
+        return True
+    if item.extra.get("ratings_checked") and not refresh:
+        return True
     from app.providers.omdb import OMDbClient, OMDbError
 
     imdb_id = item.extra.get("imdb_id")
@@ -983,9 +1061,40 @@ async def ensure_ratings(db: Session, item_id: int, tmdb_key: str | None,
             ratings = await OMDbClient(omdb_key).ratings(imdb_id)
         except OMDbError as exc:
             logger.debug("OMDb ratings failed for %s: %s", imdb_id, exc)
-            return  # transient — don't mark checked, retry next view
-    item.extra = {**item.extra, "ratings_checked": True, "imdb_id": imdb_id, "ratings": ratings}
+            if "not found" not in str(exc).lower():
+                return False  # transient — don't mark checked, retry next view
+    item.extra = {**item.extra, "ratings_checked": True, "imdb_id": imdb_id, "ratings": ratings,
+                  "ratings_checked_at": datetime.now(UTC).isoformat()}
     db.commit()
+    return True
+
+
+async def backfill_ratings(db: Session, tmdb_key: str | None, omdb_key: str | None,
+                           limit: int = 400) -> int:
+    """Fetch or refresh scores for everything on "Want to watch", so sorting by
+    them works without opening each title first. Capped well under OMDb's free
+    1,000 calls a day; stops early if OMDb keeps failing."""
+    from app.models import LibraryEntry
+
+    if not omdb_key:
+        return 0
+    items = db.scalars(
+        select(MediaItem)
+        .join(LibraryEntry, LibraryEntry.media_item_id == MediaItem.id)
+        .where(LibraryEntry.entry_type.in_(["watchlist", WATCHLIST_MANUAL]))
+        .distinct()
+    ).all()
+    cutoff = (datetime.now(UTC) - RATINGS_MAX_AGE).isoformat()
+    due = [i.id for i in items if (i.extra.get("ratings_checked_at") or "") < cutoff]
+    done = failures = 0
+    for item_id in due[:limit]:
+        if await ensure_ratings(db, item_id, tmdb_key, omdb_key, refresh=True):
+            done, failures = done + 1, 0
+        else:
+            failures += 1
+            if failures >= 5:
+                break
+    return done
 
 
 def _expected_from_detail(detail: dict, media_type: str,

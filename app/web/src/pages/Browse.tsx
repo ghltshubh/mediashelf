@@ -15,7 +15,7 @@ export function Browse() {
   const filter = params.get("filter") ?? "all";
   const type = params.get("type") ?? "";
   const genre = params.get("genre") ?? "";
-  const [sort, setSort] = useState("popularity");
+  const [sort, setSort] = useState(params.get("sort") ?? "popularity");
   const navigate = useNavigate();
   const query = useQuery({
     queryKey: ["rail", railKey, region, filter, type, sort, genre],
@@ -75,7 +75,7 @@ export function Browse() {
       </div>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-4">
         {rail.items.map((item) => (
-          <MediaCard key={item.id} item={item} fluid />
+          <MediaCard key={item.id} item={item} fluid sort={sort} />
         ))}
       </div>
     </div>

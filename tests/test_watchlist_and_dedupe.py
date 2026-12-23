@@ -232,3 +232,45 @@ def test_imported_rails_report_their_age(client, monkeypatch):
     assert rails["popular"]["updated_at"], "imported rail should carry its newest row's timestamp"
     # Catalog rails come from the nightly sync, which has its own banner.
     assert rails["movies"].get("updated_at") is None
+
+
+def test_watchlist_sorts_by_external_scores(client):
+    from app.models import LibraryEntry, MediaItem
+
+    run_sync_now()
+    with session_factory()() as db:
+        movies = db.query(MediaItem).filter(MediaItem.media_type == "movie").limit(2).all()
+        assert len(movies) == 2
+        low, high = movies
+        low.extra = {**low.extra, "ratings": {"imdb": 5.0, "rt": "90%"}}
+        high.extra = {**high.extra, "ratings": {"imdb": 8.0}}
+        for m in (low, high):
+            db.add(LibraryEntry(media_item_id=m.id, entry_type="watchlist_manual",
+                                external_id=f"manual:{m.id}", payload={}))
+        db.commit()
+        low_id, high_id = low.id, high.id
+
+    def ids(sort):
+        return [i["id"] for i in client.get(
+            f"/api/shelf/rail/watchlist?sort={sort}&type=movie").json()["items"]]
+
+    assert ids("imdb") == [high_id, low_id]
+    assert ids("rt") == [low_id, high_id]  # unscored goes last
+
+
+def test_combined_score_ranks_percentiles_and_discounts_few_votes():
+    from app.services.catalog import _sort_by_score
+
+    def card(name, rating=None, **ratings):
+        return {"title": name, "rating": rating, "ratings": ratings}
+
+    items = [
+        card("tmdb only", rating=10.0),
+        card("few votes", rating=9.5, imdb=9.9, imdb_votes="50"),
+        card("solid", rating=8.0, imdb=8.0, rt="95%", metacritic="85", imdb_votes="90,000"),
+        card("weak", rating=5.0, imdb=5.0, rt="20%", metacritic="30", imdb_votes="90,000"),
+    ]
+    ordered = _sort_by_score(items, "combined")
+    assert [i["title"] for i in ordered] == ["solid", "few votes", "weak", "tmdb only"]
+    assert ordered[0]["combined"]["sources"] == 4
+    assert "combined" not in ordered[-1]
