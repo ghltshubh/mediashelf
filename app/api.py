@@ -429,7 +429,7 @@ def _valid_filter(filter: str) -> str:
 
 
 def _valid_sort(sort: str) -> str:
-    return sort if sort in ("popularity", "title", "year") else "popularity"
+    return sort if sort in ("popularity", "title", "year", *catalog.SCORE_SORTS) else "popularity"
 
 
 @router.get("/shelf")
@@ -1111,6 +1111,12 @@ async def _sync_job() -> None:
             summary = await catalog.run_sync(db, api_key, countries[0], countries[1:], pages=pages)
             logger.info("catalog sync done: %s", summary)
             _retry_delay = 0
+            try:
+                n = await catalog.backfill_ratings(
+                    db, api_key, settings_store.get_setting(db, "omdb_api_key"))
+                logger.info("watchlist ratings refreshed: %s", n)
+            except Exception as exc:
+                logger.warning("ratings backfill failed: %s", exc.__class__.__name__)
         except Exception as exc:
             logger.error("catalog sync failed: %s", exc)
             # Retry with backoff (15m → 30m → 1h → 2h → 4h cap); the shelf keeps

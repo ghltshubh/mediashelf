@@ -11,6 +11,7 @@ export function RailSection({
   filter,
   mediaType,
   genre,
+  sort,
   updatedAt,
   children,
 }: {
@@ -23,6 +24,7 @@ export function RailSection({
   filter?: string;
   mediaType?: string;
   genre?: string;
+  sort?: string;
   children: ReactNode;
 }) {
   const params = new URLSearchParams();
@@ -30,6 +32,7 @@ export function RailSection({
   if (filter && filter !== "all" && !railKey?.startsWith("svc_")) params.set("filter", filter);
   if (mediaType) params.set("type", mediaType);
   if (genre) params.set("genre", genre);
+  if (sort && sort !== "popularity") params.set("sort", sort);
   const qs = params.toString();
   const to = railKey ? `/browse/${railKey}${qs ? `?${qs}` : ""}` : undefined;
   // Only offer "see all" when there's genuinely more than the rail shows.

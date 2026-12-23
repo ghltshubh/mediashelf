@@ -19,6 +19,11 @@ export function SortSelect({
         <option value="popularity">Popular</option>
         <option value="title">A→Z</option>
         <option value="year">Newest</option>
+        <option value="combined">Average vote</option>
+        <option value="imdb">IMDb</option>
+        <option value="rt">Rotten Tomatoes</option>
+        <option value="metacritic">Metacritic</option>
+        <option value="tmdb">TMDB</option>
       </select>
     </label>
   );

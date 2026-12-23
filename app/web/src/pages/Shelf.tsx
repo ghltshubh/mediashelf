@@ -174,6 +174,7 @@ export function Shelf() {
     <RailSection
       key={rail.key}
       label={rail.label}
+      sort={effSort}
       railKey={rail.key}
       total={rail.total}
       shown={rail.items.length}
@@ -189,7 +190,7 @@ export function Shelf() {
         rail.key === "continue_watching" ? (
           <ContinueWatchingCard key={`${rail.key}-${item.id}`} item={item} />
         ) : (
-          <MediaCard key={`${rail.key}-${item.id}`} item={item} />
+          <MediaCard key={`${rail.key}-${item.id}`} item={item} sort={effSort} />
         ),
       )}
     </RailSection>

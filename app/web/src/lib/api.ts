@@ -202,6 +202,7 @@ export interface ShelfItem {
   poster: string | null;
   backdrop: string | null;
   rating: number | null;
+  ratings?: { imdb?: number; rt?: string; metacritic?: string };
   genres: string[];
   owned: boolean;
   unlock_service: string | null;
@@ -217,6 +218,7 @@ export interface ShelfItem {
   unwatched_aired?: number;
   watched_episodes?: number;
   total_episodes?: number;
+  combined?: { score: number; sources: number };
 }
 
 export interface Shelf {
