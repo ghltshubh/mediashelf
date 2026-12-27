@@ -445,3 +445,38 @@ def test_purchase_only_differences_are_not_a_split(client, monkeypatch):
     assert data["any_data"] is True
     assert data["split"] is False
     assert [(g["from"], g["to"]) for g in data["groups"]] == [(1, 2)]
+
+
+def test_tracked_shows_pick_up_new_episodes(client):
+    import asyncio
+
+    from app.models import MediaItem
+    from app.services import catalog
+
+    run_sync_now()
+    _set_key()
+    item_id = _tv_id(client)
+    client.post(f"/api/titles/{item_id}/watched", json={"season": 1, "episodes": [1]})
+
+    def cached():
+        with session_factory()() as db:
+            return db.get(MediaItem, item_id).extra
+
+    fresh = cached()["seasons"]
+    with session_factory()() as db:
+        item = db.get(MediaItem, item_id)
+        item.extra = {**item.extra, "seasons": fresh[:1], "show_status": "Returning Series"}
+        db.commit()
+
+    def refresh():
+        with session_factory()() as db:
+            return asyncio.run(catalog.refresh_tracked_seasons(db, "testkey"))
+
+    assert refresh() == 1
+    assert cached()["seasons"] == fresh
+
+    with session_factory()() as db:
+        item = db.get(MediaItem, item_id)
+        item.extra = {**item.extra, "show_status": "Ended"}
+        db.commit()
+    assert refresh() == 0
