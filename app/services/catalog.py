@@ -1059,7 +1059,8 @@ async def ensure_details(db: Session, item_id: int, api_key: str | None) -> None
     db.commit()
 
 
-async def ensure_seasons(db: Session, item_id: int, api_key: str | None) -> list[dict]:
+async def ensure_seasons(db: Session, item_id: int, api_key: str | None,
+                         refresh: bool = False) -> list[dict]:
     """Lazily cache a show's season list in ``extra`` (same pattern as keywords
     and cast). The list is small and near-static; episode lists are fetched per
     season on demand instead, so opening one show never pulls ten seasons.
@@ -1071,7 +1072,7 @@ async def ensure_seasons(db: Session, item_id: int, api_key: str | None) -> list
     if item is None or item.media_type != "tv":
         return []
     # v2 added the airing metadata below; v1 caches re-fetch once to gain it.
-    if item.extra.get("seasons_v") == 2:
+    if item.extra.get("seasons_v") == 2 and not refresh:
         return item.extra.get("seasons") or []
     if not api_key or item.tmdb_id is None:
         return []
@@ -1099,6 +1100,22 @@ async def ensure_seasons(db: Session, item_id: int, api_key: str | None) -> list
     }
     db.commit()
     return seasons
+
+
+async def refresh_tracked_seasons(db: Session, api_key: str | None) -> int:
+    """Re-read seasons for every show being tracked. The cache is otherwise
+    written once, so a new episode or season would never reach Continue
+    watching. Finished shows are skipped: their numbers no longer move."""
+    from app.services import progress
+
+    done = 0
+    for item_id in progress.tracked_shows(db):
+        item = db.get(MediaItem, item_id)
+        if item is None or item.extra.get("show_status") in progress.ENDED_STATUSES:
+            continue
+        if await ensure_seasons(db, item_id, api_key, refresh=True):
+            done += 1
+    return done
 
 
 async def season_episodes(api_key: str | None, tmdb_id: int, season_number: int) -> list[dict]:

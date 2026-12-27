@@ -1111,6 +1111,11 @@ async def _sync_job() -> None:
             summary = await catalog.run_sync(db, api_key, countries[0], countries[1:], pages=pages)
             logger.info("catalog sync done: %s", summary)
             _retry_delay = 0
+            try:
+                n = await catalog.refresh_tracked_seasons(db, api_key)
+                logger.info("tracked seasons refreshed: %s", n)
+            except Exception as exc:
+                logger.warning("season refresh failed: %s", exc.__class__.__name__)
         except Exception as exc:
             logger.error("catalog sync failed: %s", exc)
             # Retry with backoff (15m → 30m → 1h → 2h → 4h cap); the shelf keeps
